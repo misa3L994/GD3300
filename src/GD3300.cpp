@@ -149,13 +149,10 @@ void GD3300::sendCommand(byte command, byte dat2){
 
 void GD3300::sendCommand(byte command, byte dat1, byte dat2){
   byte Send_buf[8] = {0}; // Buffer for Send commands.
-  String mp3send = "";
 
   // Command Structure 0x7E 0xFF 0x06 CMD FBACK DAT1 DAT2 0xEF
 
-  //#ifndef NO_SERIALMP3_DELAY
   delay(20);
-  //#endif
 
   Send_buf[0] = 0x7E;    // Start byte
   Send_buf[1] = 0xFF;    // Version
@@ -169,209 +166,164 @@ void GD3300::sendCommand(byte command, byte dat1, byte dat2){
   for(int i=0; i<8; i++)
   {
     serial->write(Send_buf[i]) ;
-    mp3send+=sbyte2hex(Send_buf[i]);
   }
   if (_showDebugMessages){
-     Serial.print("Sending: ");
-     Serial.println(mp3send); // watch what are we sending
+     Serial.print(F("Sending: "));
+     printFrame(Send_buf, 8);
   }
 
- // #ifndef NO_SERIALMP3_DELAY
-  delay(1000);
-  // Wait between sending commands.
- // #endif
+  // Wait between sending commands (ver GD3300_CMD_DELAY_MS en GD3300.h).
+  delay(GD3300_CMD_DELAY_MS);
 }
 
-//String sanswer(void);
-//int iansbuf = 0;                 // Index for answer buffer.
-//static uint8_t ansbuf[10] = {0}; // Buffer for the answers.
-uint8_t val;
-
-
-
 /******************************************************************************/
-/*funcion :MP3Answer() devuelve el bit correspondiente a la solicitud de estatus*/
-/*/* Valores que devuelve MP3Answer(); 
-  * 0x0001 -> memory card insert
-  * 0x0002 -> Complete play
-  * 0x0003 -> Error
-  * 0x0004 -> Data recive correct
+/* Valores que devuelve MP3Answer() (0 si no hay respuesta completa):
+  * 0x0001 -> memory card inserted
+  * 0x0011 -> memory card removed
+  * 0x0002 -> complete play
+  * 0x0003 -> error (codigo en answerData())
+  * 0x0004 -> data received correctly (ACK)
   *  -> status
   *  - 0x000A-> stopped
-  *  - 0x000B-> playing  
-  *  - 0x000C-> pause  
-  * 0x0005 -> Vol playing
-  * 0x0006 -> File count
-  * 0x0007 -> playing
-  * 0x0008 -> folder file  count
-  * 0x0009 -> folder count
-  * 
-  */
-  /* a15 a14 a13 a12 a11 a10 a9 a8 a7 a6 a5 a4 a3 a2 a1 a0
+  *  - 0x000B-> playing
+  *  - 0x000C-> pause
+  * Volumen, conteo de archivos, archivo en reproduccion, archivos por carpeta
+  * y numero de carpetas devuelven el dato directo (tambien en answerData()).
+  *
+  * Devuelve como maximo una respuesta por llamada: si hay varias en el buffer
+  * del puerto serie, las siguientes se leen en las siguientes llamadas, asi
+  * que ninguna se pierde (antes cada trama sobrescribia a la anterior).
   */
 /* Misael Reyes */
 uint16_t GD3300::MP3Answer(){
- // Response Structure  0x7E 0xFF 0x06 RSP 0x00 0x00 DAT 0xFE 0xBA 0xEF
-  //
-  // RSP Response code
-  // DAT Response additional data
-  
+  // Response Structure  0x7E 0xFF 0x06 RSP 0x00 0x00 DAT 0xFE 0xBA 0xEF
+
+  if (!readFrame()) return 0x0000;
+
   uint16_t decodedMP3Answer = 0x0000;
-  
-  String answer = sanswer();
+  byte data = ansbuf[6];
+  _lastData = data;
 
-   
-
-     switch (ansbuf[3])
-     {
+  switch (ansbuf[3])
+  {
     case 0x3A:
-      decodedMP3Answer = 0x0001;//|= (1<<0);//+= " -> Memory card inserted.";
+      decodedMP3Answer = 0x0001; // Memory card inserted.
       break;
-   case 0x3B:
-      decodedMP3Answer = 0x0011;//|= (1<<0);//+= " -> Memory card inserted.";
+    case 0x3B:
+      decodedMP3Answer = 0x0011; // Memory card removed.
       break;
 
-    case 0x3D:
-      decodedMP3Answer = 0x0002;/// |= (1<<1); //+= " -> Completed play num " + String(ansbuf[6], DEC);
+    case 0x3D: // Completed play num <data>
+      // Algunos modulos mandan el aviso de fin dos veces seguidas: el
+      // segundo identico dentro de GD3300_DUP_COMPLETE_MS se ignora.
+      if (_haveLastComplete && data == _lastCompleteData &&
+          millis() - _lastCompleteMs < GD3300_DUP_COMPLETE_MS) {
+        _haveLastComplete = false;
+        return 0x0000;
+      }
+      _haveLastComplete = true;
+      _lastCompleteData = data;
+      _lastCompleteMs = millis();
+      decodedMP3Answer = 0x0002;
       break;
 
     case 0x40:
-      decodedMP3Answer = 0x0003;//|= (1<<2); //+= " -> Error";
+      decodedMP3Answer = 0x0003; // Error
       break;
 
-    case 0x41: 
-	   
-       decodedMP3Answer = 0x0004;// |= (1<<3); //+= " -> Data recived correctly. ";
-	  
+    case 0x41:
+      decodedMP3Answer = 0x0004; // Data received correctly.
       break;
 
     case 0x42:
-	     
-      switch(ansbuf[6]){
-        case 0: decodedMP3Answer = 0x0A;break;//|= (1<<4) | (1<<12); break;//" -> Status: stopped"; break;
-        case 1: decodedMP3Answer = 0x0B;break;//|= (1<<4) | (1<<11); break;//" -> Status: playing"; break;
-        case 2: decodedMP3Answer = 0x0C;break;//|= (1<<4) | (1<<10); break;// " -> Status: paused"; break;
+      switch(data){
+        case 0: decodedMP3Answer = 0x0A; break; // Status: stopped
+        case 1: decodedMP3Answer = 0x0B; break; // Status: playing
+        case 2: decodedMP3Answer = 0x0C; break; // Status: paused
       }
       break;
 
-    case 0x43:
-       //+= " -> Vol playing: " + String(ansbuf[6], DEC);
-
-    decodedMP3Answer = ansbuf[6];
-	  
+    case 0x43: // Vol playing
+    case 0x48: // File count
+    case 0x4C: // Playing
+    case 0x4E: // Folder file count
+    case 0x4F: // Folder count
+      decodedMP3Answer = data;
       break;
+  }
 
-    case 0x48://" -> File count: "
-    decodedMP3Answer = ansbuf[6];
-   
-      break;
-
-
-    case 0x4C://" -> Playing: "
-    decodedMP3Answer = ansbuf[6];
-      break;
-
-    case 0x4E: //" -> Folder file count: "
-    decodedMP3Answer = ansbuf[6];
-   
-      break;
-
-    case 0x4F://" -> Folder count: "
-    decodedMP3Answer = ansbuf[6];
-	
-      break;
-     }
-
-
-   ansbuf[3]= 0; // Clear ansbuff.
-   //ansbuf[6] = 0; // Clear ansbuff.
-   return decodedMP3Answer;
+  return decodedMP3Answer;
 }
 
-
-
-//=================================================================================
-/********************************************************************************/
-/*Function: sbyte2hex. Returns a byte data in HEX format.	                */
-/*Parameter:- uint8_t b. Byte to convert to HEX.                                */
-/*Return: String                                                                */
-
-
-String GD3300::sbyte2hex(byte b)
-{
-  String shex;
-
-  //Serial.print("0x");
-  shex="0X";
-
-  //if (b < 16) Serial.print("0");
-  if (b < 16) shex+="0";
-  //Serial.print(b, HEX);
-  shex+=String(b,HEX);
-  //Serial.print(" ");
-  shex+=" ";
-  return shex;
+byte GD3300::answerData() const {
+  return _lastData;
 }
 
+/******************************************************************************/
+/* readFrame(): lee del puerto serie hasta completar UNA trama valida en
+ * ansbuf y devuelve true; si no alcanza, devuelve false y conserva lo leido
+ * para la siguiente llamada (una trama puede llegar partida).
+ *
+ * Trama valida:
+ *   10 bytes: 7E FF 06 RSP FB DH DL CH CL EF  (CH CL = 0 - suma de FF..DL)
+ *    8 bytes: 7E FF 06 RSP FB DH DL EF        (sin checksum)
+ * El checksum siempre empieza en 0xFA-0xFE, asi que un 0xEF en la posicion 7
+ * solo puede ser el fin de una trama de 8 bytes.
+ * Si los bytes no forman una trama valida se descartan hasta el siguiente
+ * 0x7E: el indice nunca pasa del tamano del buffer.
+ */
+bool GD3300::readFrame(){
+  while (serial->available()) {
+    byte b = serial->read();
 
-/********************************************************************************/
-/*Function: sanswer. Returns a String answer from mp3 UART module.	            */
-/*Return: String.  the answer                                                   */
+    if (_ansIdx == 0 && b != 0x7E) continue;  // fuera de trama: ruido
+    ansbuf[_ansIdx++] = b;
 
-
-String GD3300::sanswer(void){
-  // Response Structure  0x7E 0xFF 0x06 RSP 0x00 0x00 DAT 0xFE 0xBA 0xEF
-  //
-  // RSP Response code
-  // DAT Response additional data
-
-  // if there are something available start to read from mp3 serial.
-  // if there are "0x7E" it's a beginning.
-  //
-  //  read while something readed and it's not the end "0xEF"
-
-
-  byte b;
-  String mp3answer="";                // Answer from the Serial3.
-  int iansbuf = 0;
-
-  while (serial->available() ){//&& b!=0xef
-   //do{
-    b = serial->read();
-
-    if(b == 0x7E){  // if there are "0x7E" it's a beginning.
-      iansbuf=0;    //  ansbuf index to zero.
-      mp3answer="";
-	  
+    // Descarta prefijos invalidos y vuelve a sincronizar en el siguiente 0x7E
+    while (_ansIdx > 0 && !framePrefixValid()) {
+      uint8_t next = 1;
+      while (next < _ansIdx && ansbuf[next] != 0x7E) next++;
+      for (uint8_t i = next; i < _ansIdx; i++) ansbuf[i - next] = ansbuf[i];
+      _ansIdx -= next;
     }
 
-    ansbuf[iansbuf] = b;
-    mp3answer+=sbyte2hex(ansbuf[iansbuf]);
-    iansbuf++; //  increase this index.
-    
-	if(b==0x3A){
-	    ansbuf[3] = 0x3a;
-	}
-	if(b==0x3b){
-	    ansbuf[3] = 0x3b;
-	}
-	if(b==0x3D){
-	    ansbuf[3] = 0x3d;
-		
-	}
-	if(b==0xef){
-	   // Serial.print("ansbuf[3]:0x");
-       // Serial.println(ansbuf[3],HEX);
-	    //Serial.print("ansbuf[6]:0x");
-	    //Serial.println(ansbuf[6],HEX);
-		
-	}
-   //}while(b != 0xEF);
-   // while there are something to read and it's not the end "0xEF"
-
+    if (frameComplete()) {
+      if (_showDebugMessages) {
+        Serial.print(F("Received: "));
+        printFrame(ansbuf, _ansIdx);
+      }
+      _ansIdx = 0;
+      return true;
+    }
   }
-  
-       
-  
-  return mp3answer;
- }
+  return false;
+}
+
+// Los primeros _ansIdx bytes pueden ser el inicio (o el total) de una trama
+bool GD3300::framePrefixValid() const {
+  if (_ansIdx >= 1 && ansbuf[0] != 0x7E) return false;
+  if (_ansIdx >= 2 && ansbuf[1] != 0xFF) return false;
+  if (_ansIdx >= 3 && ansbuf[2] != 0x06) return false;
+  if (_ansIdx == 8 && ansbuf[7] == 0xEF) return true;   // trama de 8 bytes
+  if (_ansIdx == 10) {
+    if (ansbuf[9] != 0xEF) return false;
+    uint16_t sum = 0;
+    for (uint8_t i = 1; i <= 6; i++) sum += ansbuf[i];
+    uint16_t checksum = ((uint16_t)ansbuf[7] << 8) | ansbuf[8];
+    return (uint16_t)(sum + checksum) == 0;
+  }
+  return _ansIdx <= 10;
+}
+
+bool GD3300::frameComplete() const {
+  return (_ansIdx == 8 && ansbuf[7] == 0xEF) || _ansIdx == 10;
+}
+
+void GD3300::printFrame(const byte *buf, uint8_t len) const {
+  for (uint8_t i = 0; i < len; i++) {
+    if (buf[i] < 16) Serial.print('0');
+    Serial.print(buf[i], HEX);
+    Serial.print(' ');
+  }
+  Serial.println();
+}

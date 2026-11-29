@@ -38,6 +38,18 @@
 
 #define CMD_PLAY_W_VOL       0X22 // Play with a volumen
 
+// Espera despues de cada comando (ms). Bloquea: las apps que dependen de ella
+// para que un audio corto suene antes del siguiente no deben bajarla sin probar.
+#ifndef GD3300_CMD_DELAY_MS
+#define GD3300_CMD_DELAY_MS 1000
+#endif
+
+// Un aviso de fin de reproduccion identico dentro de esta ventana (ms) se
+// considera duplicado y se ignora.
+#ifndef GD3300_DUP_COMPLETE_MS
+#define GD3300_DUP_COMPLETE_MS 200
+#endif
+
 // Query Commands
 #define CMD_PLAYING_N         0x4C // qPlaying();  // Ask for the file is playing
 #define CMD_QUERY_STATUS      0x42 // qStatus();   // Ask for the status
@@ -60,7 +72,8 @@ class GD3300{
 
      void begin(Stream&);
      
-	 uint16_t MP3Answer();
+     uint16_t MP3Answer();      // Una respuesta decodificada por llamada (0 si no hay)
+     byte answerData() const;   // DAT de la ultima respuesta (p. ej. codigo de error)
 
      void playNext();             // Play next file
      void playPrevious();         // Play previous file
@@ -100,12 +113,17 @@ class GD3300{
     
    private:
      Stream* serial;
-      String sanswer();
-     int shex2int(char *s, int n);
-     String sbyte2hex(byte b);
-     bool _showDebugMessages;
-     byte ansbuf[15] = {0}; // Buffer for the answers.
-
+     bool readFrame();
+     bool framePrefixValid() const;
+     bool frameComplete() const;
+     void printFrame(const byte *buf, uint8_t len) const;
+     bool _showDebugMessages = false;
+     byte ansbuf[10] = {0};       // Trama de respuesta en construccion.
+     uint8_t _ansIdx = 0;         // Bytes validos en ansbuf.
+     byte _lastData = 0;          // DAT de la ultima respuesta (answerData()).
+     bool _haveLastComplete = false;
+     byte _lastCompleteData = 0;
+     unsigned long _lastCompleteMs = 0;
 };
 
 
